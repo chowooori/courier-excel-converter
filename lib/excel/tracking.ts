@@ -19,8 +19,15 @@ export const TRACKING_COLUMN_POSITION = 4;
 
 export type CourierName = "cj" | "hanjin";
 
-/** 한진은 받는분 이름을 이 글자 수까지만 저장하고 뒤를 잘라 버린다. */
-export const HANJIN_NAME_LIMIT = 16;
+/**
+ * 한진은 받는분 이름을 29바이트(한글 2, 숫자·기호·공백 1)까지만 저장하고 뒤를 잘라 버린다.
+ * 다음 글자가 한글이면 28바이트에서 끊기므로, 이 값에서 2를 뺀 길이부터 잘린 이름으로 본다.
+ */
+export const HANJIN_NAME_BYTES = 29;
+
+export function nameBytes(text: string): number {
+  return [...text].reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 2 : 1), 0);
+}
 
 export interface TrackingMatchReport {
   shipmentRowCount: number;
@@ -188,14 +195,14 @@ export function matchTrackingNumbers(
     entriesByName.set(name, entries);
   });
 
-  // 한진에서 16글자로 잘린 이름: 그 앞부분으로 시작하는 매출장부 이름이 딱 하나일 때만 이어 준다.
+  // 한진에서 잘린 이름: 그 앞부분으로 시작하는 매출장부 이름이 딱 하나일 때만 이어 준다.
   const lookupNames = [...salesNames];
   if (courier === "hanjin") {
     const longSalesNames = uniquePreserve(salesNames).filter(
-      (name) => name.length > HANJIN_NAME_LIMIT && !entriesByName.has(name),
+      (name) => nameBytes(name) > HANJIN_NAME_BYTES && !entriesByName.has(name),
     );
     for (const shipmentName of entriesByName.keys()) {
-      if (shipmentName.length !== HANJIN_NAME_LIMIT) continue;
+      if (nameBytes(shipmentName) < HANJIN_NAME_BYTES - 2) continue;
       const owners = longSalesNames.filter((name) => name.startsWith(shipmentName));
       if (owners.length !== 1) continue;
       salesNames.forEach((name, index) => {

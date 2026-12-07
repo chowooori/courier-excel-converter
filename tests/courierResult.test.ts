@@ -176,7 +176,7 @@ describe("hanjin matching", () => {
     expect(report.dotRemovedNames).toEqual(["집"]);
   });
 
-  test("matches a long name that Hanjin cut to 16 characters", () => {
+  test("matches a long name that Hanjin cut at 29 bytes", () => {
     const longName = "경기도성남시중원구희망로344번길38-12 1층";
     const { table } = parseCourierResult(
       hanjinSheet([
@@ -196,6 +196,43 @@ describe("hanjin matching", () => {
     expect(report.ok).toBe(true);
     expect(report.truncatedNames).toEqual([longName]);
     expect(result.rows.map((row) => row[4])).toEqual(["463800000001", "463800000002"]);
+  });
+
+  test("matches long names cut at different lengths by byte count", () => {
+    const digitNext = "경기 이천시 신원로6-30 신지@101-404";
+    const hangulNext = "인천부평구마장로450번길10~24세종원룸202호3~5";
+    const { table } = parseCourierResult(
+      hanjinSheet([
+        hanjinRow(digitNext.slice(0, 19), "463800000001", "경기도 이천시 신원로 6 ****", "소갈비 2kg"),
+        hanjinRow(hangulNext.slice(0, 18), "463800000002", "인천광역시 부평구 마장로 450 ****", "한돈 잡육 1kg"),
+      ]),
+    );
+    const { result, report } = matchTrackingNumbers(
+      table,
+      sales([
+        [digitNext, "경기 이천시 신원로 6-30", "소갈비 2kg"],
+        [hangulNext, "인천 부평구 마장로450번길 10", "한돈 잡육 1kg"],
+      ]),
+      "hanjin",
+    );
+
+    expect(report.ok).toBe(true);
+    expect(report.truncatedNames).toEqual([digitNext, hangulNext]);
+    expect(result.rows.map((row) => row[4])).toEqual(["463800000001", "463800000002"]);
+  });
+
+  test("does not treat a short name as cut off", () => {
+    const { table } = parseCourierResult(
+      hanjinSheet([hanjinRow("고객", "463800000001", "서울특별시 강북구 인수봉로 1 ****", "상품A 1kg")]),
+    );
+    const { report } = matchTrackingNumbers(
+      table,
+      sales([["고객이름이아주아주아주아주아주아주긴사람", "서울 강북구 인수봉로 1", "상품A 1kg"]]),
+      "hanjin",
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.truncatedNames).toEqual([]);
   });
 
   test("does not guess when two long names share the cut part", () => {
