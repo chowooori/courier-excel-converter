@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  HANJIN_NAME_LIMIT,
   matchTrackingNumbers,
   salesLedgerTextColumns,
   type CourierName,
@@ -188,6 +189,12 @@ export function TrackingStep() {
             <p className="alert info">
               1글자 이름 {report.dotRemovedNames.length}명은 택배사 파일의 점(.)을 빼고
               매칭했습니다: {report.dotRemovedNames.join(", ")}
+            </p>
+          ) : null}
+          {report.truncatedNames.length ? (
+            <p className="alert info">
+              한진에서 이름이 {HANJIN_NAME_LIMIT}글자로 잘린 {report.truncatedNames.length}명은
+              앞부분이 같은 이름으로 연결했습니다: {report.truncatedNames.join(", ")}
             </p>
           ) : null}
           {report.addressResolvedNames.length ? (

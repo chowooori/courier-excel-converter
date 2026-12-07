@@ -19,6 +19,9 @@ export const TRACKING_COLUMN_POSITION = 4;
 
 export type CourierName = "cj" | "hanjin";
 
+/** 한진은 받는분 이름을 이 글자 수까지만 저장하고 뒤를 잘라 버린다. */
+export const HANJIN_NAME_LIMIT = 16;
+
 export interface TrackingMatchReport {
   shipmentRowCount: number;
   salesRowCount: number;
@@ -34,6 +37,7 @@ export interface TrackingMatchReport {
   emptyTrackingCount: number;
   emptySalesNameCount: number;
   dotRemovedNames: string[];
+  truncatedNames: string[];
   bundledNames: string[];
   bundledRowCount: number;
   originalDataOk: boolean;
@@ -184,12 +188,31 @@ export function matchTrackingNumbers(
     entriesByName.set(name, entries);
   });
 
+  // 한진에서 16글자로 잘린 이름: 그 앞부분으로 시작하는 매출장부 이름이 딱 하나일 때만 이어 준다.
+  const lookupNames = [...salesNames];
+  if (courier === "hanjin") {
+    const longSalesNames = uniquePreserve(salesNames).filter(
+      (name) => name.length > HANJIN_NAME_LIMIT && !entriesByName.has(name),
+    );
+    for (const shipmentName of entriesByName.keys()) {
+      if (shipmentName.length !== HANJIN_NAME_LIMIT) continue;
+      const owners = longSalesNames.filter((name) => name.startsWith(shipmentName));
+      if (owners.length !== 1) continue;
+      salesNames.forEach((name, index) => {
+        if (name === owners[0]) lookupNames[index] = shipmentName;
+      });
+    }
+  }
+  const truncatedNames = uniquePreserve(
+    salesNames.filter((name, index) => lookupNames[index] !== name),
+  );
+
   const trackingsOf = (entries: ShipmentEntry[]) =>
     uniquePreserve(entries.map((entry) => entry.tracking));
   const itemMissing = salesNames.map(() => false);
   const candidates = salesNames.map((name, index) => {
     const salesAddress = useAddress ? asText(sales.rows[index][salesAddressIndex]) : "";
-    let entries = entriesByName.get(name) ?? [];
+    let entries = entriesByName.get(lookupNames[index]) ?? [];
     if (courier === "cj") {
       return trackingsOf(
         entries.filter(
@@ -217,9 +240,9 @@ export function matchTrackingNumbers(
     if (name === "") return "수령자명 없음";
     if (candidates[index].length > 1) return "운송장 충돌";
     if (matchedMask[index]) return "매칭 완료";
+    if (!entriesByName.has(lookupNames[index])) return "미매칭";
     if (itemMissing[index]) return "품목 불일치";
-    if (entriesByName.has(name)) return "주소 불일치";
-    return "미매칭";
+    return "주소 불일치";
   });
   const namesWithStatus = (value: string) =>
     uniquePreserve(salesNames.filter((_, index) => status[index] === value));
@@ -229,7 +252,8 @@ export function matchTrackingNumbers(
   const unmatchedNames = namesWithStatus("미매칭");
   const addressResolvedNames = uniquePreserve(salesNames).filter(
     (name) =>
-      trackingsOf(entriesByName.get(name) ?? []).length > 1 &&
+      trackingsOf(entriesByName.get(lookupNames[salesNames.indexOf(name)]) ?? [])
+        .length > 1 &&
       salesNames.every((other, index) => other !== name || matchedMask[index]),
   );
 
@@ -316,6 +340,7 @@ export function matchTrackingNumbers(
       emptyTrackingCount,
       emptySalesNameCount,
       dotRemovedNames,
+      truncatedNames,
       bundledNames,
       bundledRowCount,
       originalDataOk,

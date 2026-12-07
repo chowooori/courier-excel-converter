@@ -175,4 +175,61 @@ describe("hanjin matching", () => {
     expect(report.ok).toBe(true);
     expect(report.dotRemovedNames).toEqual(["집"]);
   });
+
+  test("matches a long name that Hanjin cut to 16 characters", () => {
+    const longName = "경기도성남시중원구희망로344번길38-12 1층";
+    const { table } = parseCourierResult(
+      hanjinSheet([
+        hanjinRow(longName.slice(0, 16), "463800000001", "경기도 성남시 희망로 344 ****", "상품A 1kg"),
+        hanjinRow("고객B", "463800000002", "서울특별시 강북구 인수봉로 2 ****", "상품A 1kg"),
+      ]),
+    );
+    const { result, report } = matchTrackingNumbers(
+      table,
+      sales([
+        [longName, "경기 성남시 희망로 344", "상품A 1kg"],
+        ["고객B", "서울 강북구 인수봉로 2", "상품A 1kg"],
+      ]),
+      "hanjin",
+    );
+
+    expect(report.ok).toBe(true);
+    expect(report.truncatedNames).toEqual([longName]);
+    expect(result.rows.map((row) => row[4])).toEqual(["463800000001", "463800000002"]);
+  });
+
+  test("does not guess when two long names share the cut part", () => {
+    const first = "경기도성남시중원구희망로344번길38-12 1층";
+    const second = "경기도성남시중원구희망로344번길38-12 2층";
+    const { table } = parseCourierResult(
+      hanjinSheet([hanjinRow(first.slice(0, 16), "463800000001", "경기도 성남시 희망로 344 ****", "상품A 1kg")]),
+    );
+    const { comparison, report } = matchTrackingNumbers(
+      table,
+      sales([
+        [first, "경기 성남시 희망로 344", "상품A 1kg"],
+        [second, "경기 성남시 희망로 344", "상품A 1kg"],
+      ]),
+      "hanjin",
+    );
+
+    expect(report.ok).toBe(false);
+    expect(report.truncatedNames).toEqual([]);
+    expect(comparison.rows.map((row) => row[2])).toEqual(["미매칭", "미매칭"]);
+  });
+
+  test("reports a missing name as unmatched, not as an item mismatch", () => {
+    const { table } = parseCourierResult(
+      hanjinSheet([hanjinRow("고객A", "463800000001", "서울특별시 강북구 인수봉로 1 ****", "상품A 1kg")]),
+    );
+    const { comparison, report } = matchTrackingNumbers(
+      table,
+      sales([["고객C", "서울 강북구 인수봉로 1", "상품A 1kg"]]),
+      "hanjin",
+    );
+
+    expect(report.itemMismatchNames).toEqual([]);
+    expect(report.unmatchedNames).toEqual(["고객C"]);
+    expect(comparison.rows[0][2]).toBe("미매칭");
+  });
 });
