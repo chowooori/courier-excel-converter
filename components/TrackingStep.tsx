@@ -4,8 +4,10 @@ import { useState } from "react";
 import {
   matchTrackingNumbers,
   salesLedgerTextColumns,
+  type CourierName,
   type TrackingMatchReport,
 } from "@/lib/excel/tracking";
+import { COURIER_LABELS, readCourierResultFile } from "@/lib/excel/courierResult";
 import {
   downloadBlob,
   ExcelFormatError,
@@ -21,6 +23,7 @@ export function TrackingStep() {
   const [shipmentFile, setShipmentFile] = useState<File | null>(null);
   const [salesFile, setSalesFile] = useState<File | null>(null);
   const [shipment, setShipment] = useState<TableData | null>(null);
+  const [courier, setCourier] = useState<CourierName>("cj");
   const [sales, setSales] = useState<TableData | null>(null);
   const [result, setResult] = useState<TableData | null>(null);
   const [comparison, setComparison] = useState<TableData | null>(null);
@@ -47,12 +50,17 @@ export function TrackingStep() {
     }
 
     try {
-      const [shipmentTable, salesTable] = await Promise.all([
-        readExcelFile(nextShipment),
+      const [courierResult, salesTable] = await Promise.all([
+        readCourierResultFile(nextShipment),
         readExcelFile(nextSales),
       ]);
-      const matched = matchTrackingNumbers(shipmentTable, salesTable);
-      setShipment(shipmentTable);
+      const matched = matchTrackingNumbers(
+        courierResult.table,
+        salesTable,
+        courierResult.courier,
+      );
+      setShipment(courierResult.table);
+      setCourier(courierResult.courier);
       setSales(salesTable);
       setResult(matched.result);
       setComparison(matched.comparison);
@@ -128,11 +136,12 @@ export function TrackingStep() {
     <section>
       <h2>2단계: 운송장 → EMP 매출장부</h2>
       <p className="muted">
-        택배사 상세내역의 받는분과 운송장번호를 EMP 매출장부 수령자명에 연결합니다.
+        택배사 운송장 결과 파일(CJ대한통운·한진택배)의 받는분과 운송장번호를 EMP
+        매출장부 수령자명에 연결합니다. 어느 택배사 파일인지는 자동으로 알아냅니다.
       </p>
       <div className="grid-2">
         <FileDrop
-          label="① 택배사 파일접수 상세내역"
+          label="① 택배사 운송장 결과 파일 (CJ·한진)"
           file={shipmentFile}
           onFile={(file) => loadFiles(file, salesFile)}
         />
@@ -147,6 +156,10 @@ export function TrackingStep() {
       {shipment && sales && result && comparison && report ? (
         <>
           <h2>매칭 검증</h2>
+          <p className="alert info">
+            {COURIER_LABELS[courier]} 운송장 결과 파일로 인식했습니다.
+            {courier === "hanjin" ? " 이름과 품목으로 매칭했습니다." : ""}
+          </p>
           <div className="metrics">
             <Metric label="매출장부 전체 행" value={report.salesRowCount} />
             <Metric label="운송장 매칭 행" value={report.matchedRowCount} />
@@ -177,10 +190,23 @@ export function TrackingStep() {
               매칭했습니다: {report.dotRemovedNames.join(", ")}
             </p>
           ) : null}
+          {report.truncatedNames.length ? (
+            <p className="alert info">
+              한진에서 긴 이름이 잘린 {report.truncatedNames.length}명은 앞부분이 같은
+              이름으로 연결했습니다: {report.truncatedNames.join(", ")}
+            </p>
+          ) : null}
           {report.addressResolvedNames.length ? (
             <p className="alert info">
-              동명이인 {report.addressResolvedNames.length}명은 주소로 구별해 각자의
+              동명이인 {report.addressResolvedNames.length}명은{" "}
+              {courier === "hanjin" ? "품목·주소" : "주소"}로 구별해 각자의
               운송장번호를 넣었습니다: {report.addressResolvedNames.join(", ")}
+            </p>
+          ) : null}
+          {report.itemMismatchNames.length ? (
+            <p className="alert error">
+              이름은 있지만 같은 품목의 운송장이 없습니다:{" "}
+              {report.itemMismatchNames.join(", ")}
             </p>
           ) : null}
           {report.addressMismatchNames.length ? (
@@ -263,7 +289,7 @@ export function TrackingStep() {
           ) : null}
           {!report.ok ? (
             <p className="alert error">
-              미매칭·주소 불일치·충돌·빈 값이 해결되기 전에는 다운로드할 수 없습니다.
+              미매칭·품목/주소 불일치·충돌·빈 값이 해결되기 전에는 다운로드할 수 없습니다.
             </p>
           ) : null}
         </>

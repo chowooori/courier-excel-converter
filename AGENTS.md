@@ -16,6 +16,8 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 - `lib/excel/courier.ts`: 1단계 변환과 검증
 - `lib/excel/tracking.ts`: 2단계 운송장 매칭과 검증
+- `lib/excel/courierResult.ts`: 운송장 결과 파일이 CJ인지 한진인지 알아내고 표로 읽기
+- `lib/excel/splitPayment.ts`: 1단계 쿠팡 분할 결제 전화번호 통일
 - `lib/excel/workbook.ts`: SheetJS 읽기/쓰기, 다운로드
 - `lib/supabase/`, `app/api/conversion/route.ts`: 작업 로그 저장 (서버 비밀 키 사용)
 - `components/`: 화면 (클라이언트 컴포넌트)

@@ -38,7 +38,13 @@ export function requireColumns(table: TableData, names: string[], label: string)
   }
 }
 
-export async function readExcelFile(file: File): Promise<TableData> {
+export interface SheetRows {
+  rows: ExcelValue[][];
+  sheetName: string;
+}
+
+/** 첫 시트를 제목 줄 처리 없이 그대로 읽는다. */
+export async function readSheetRows(file: File): Promise<SheetRows> {
   const extension = file.name.toLowerCase();
   if (!extension.endsWith(".xls") && !extension.endsWith(".xlsx")) {
     throw new ExcelFormatError(".xls 또는 .xlsx 파일만 올릴 수 있습니다.");
@@ -54,7 +60,7 @@ export async function readExcelFile(file: File): Promise<TableData> {
     const sheetName = workbook.SheetNames[0];
     if (!sheetName) throw new ExcelFormatError("엑셀 파일에 시트가 없습니다.");
 
-    const matrix = XLSX.utils.sheet_to_json<ExcelValue[]>(
+    const rows = XLSX.utils.sheet_to_json<ExcelValue[]>(
       workbook.Sheets[sheetName],
       {
         header: 1,
@@ -63,27 +69,36 @@ export async function readExcelFile(file: File): Promise<TableData> {
         blankrows: false,
       },
     );
-    if (!matrix.length) throw new ExcelFormatError("엑셀 파일이 비어 있습니다.");
-
-    const headers = matrix[0].map((value) => valueText(value));
-    const duplicateHeaders = headers.filter(
-      (header, index) => header && headers.indexOf(header) !== index,
-    );
-    if (duplicateHeaders.length) {
-      throw new ExcelFormatError(
-        `중복된 열 이름이 있습니다: ${[...new Set(duplicateHeaders)].join(", ")}`,
-      );
-    }
-
-    const rows = matrix.slice(1).map((row) =>
-      headers.map((_, index) => row[index] ?? ""),
-    );
-    return { headers, rows, sheetName };
+    if (!rows.length) throw new ExcelFormatError("엑셀 파일이 비어 있습니다.");
+    return { rows, sheetName };
   } catch (error) {
     if (error instanceof ExcelFormatError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new ExcelFormatError(`엑셀 파일을 읽지 못했습니다: ${message}`);
   }
+}
+
+/** 첫 줄을 제목으로 쓰는 표로 바꾼다. */
+export function tableFromRows({ rows, sheetName }: SheetRows): TableData {
+  const headers = (rows[0] ?? []).map((value) => valueText(value));
+  const duplicateHeaders = headers.filter(
+    (header, index) => header && headers.indexOf(header) !== index,
+  );
+  if (duplicateHeaders.length) {
+    throw new ExcelFormatError(
+      `중복된 열 이름이 있습니다: ${[...new Set(duplicateHeaders)].join(", ")}`,
+    );
+  }
+
+  return {
+    headers,
+    rows: rows.slice(1).map((row) => headers.map((_, index) => row[index] ?? "")),
+    sheetName,
+  };
+}
+
+export async function readExcelFile(file: File): Promise<TableData> {
+  return tableFromRows(await readSheetRows(file));
 }
 
 function setTextCell(

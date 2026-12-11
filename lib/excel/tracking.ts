@@ -10,10 +10,24 @@ import { asText, restoreRecipientName } from "./courier";
 export const SHIPMENT_NAME_COLUMN = "받는분";
 export const SHIPMENT_TRACKING_COLUMN = "운송장번호";
 export const SHIPMENT_ADDRESS_COLUMN = "받는분주소";
+export const SHIPMENT_ITEM_COLUMN = "품목명";
 export const SALES_NAME_COLUMN = "수령자명";
 export const SALES_ADDRESS_COLUMN = "배송지주소";
+export const SALES_ITEM_COLUMN = "주문선택사항";
 export const TRACKING_COLUMN = "운송장번호";
 export const TRACKING_COLUMN_POSITION = 4;
+
+export type CourierName = "cj" | "hanjin";
+
+/**
+ * 한진은 받는분 이름을 29바이트(한글 2, 숫자·기호·공백 1)까지만 저장하고 뒤를 잘라 버린다.
+ * 다음 글자가 한글이면 28바이트에서 끊기므로, 이 값에서 2를 뺀 길이부터 잘린 이름으로 본다.
+ */
+export const HANJIN_NAME_BYTES = 29;
+
+export function nameBytes(text: string): number {
+  return [...text].reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 2 : 1), 0);
+}
 
 export interface TrackingMatchReport {
   shipmentRowCount: number;
@@ -24,11 +38,13 @@ export interface TrackingMatchReport {
   unmatchedNames: string[];
   conflictNames: string[];
   addressMismatchNames: string[];
+  itemMismatchNames: string[];
   addressResolvedNames: string[];
   emptyShipmentNameCount: number;
   emptyTrackingCount: number;
   emptySalesNameCount: number;
   dotRemovedNames: string[];
+  truncatedNames: string[];
   bundledNames: string[];
   bundledRowCount: number;
   originalDataOk: boolean;
@@ -47,14 +63,27 @@ function uniquePreserve(values: string[]): string[] {
 
 interface ShipmentEntry {
   tracking: string;
+  item: string;
   addressWords: string[];
 }
 
-/** 택배사 주소는 "시 구 동" 세 단어뿐이라, 그 단어가 모두 매출장부 주소에 있으면 같은 곳으로 본다. */
-function addressFits(words: string[], salesAddress: string): boolean {
+/** CJ 주소는 "시 구 동" 세 단어뿐이라, 그 단어가 모두 매출장부 주소에 있으면 같은 곳으로 본다. */
+function cjAddressFits(words: string[], salesAddress: string): boolean {
   if (!words.length) return true;
   const compact = salesAddress.replace(/\s+/g, "");
   return words.every((word) => compact.includes(word));
+}
+
+/**
+ * 한진 주소는 건물번호까지 나오고 상세는 ****로 가려진다. 시·도 이름과 행정구·리 표기가
+ * 매출장부와 다를 때가 있어, 시·도를 빼고 한 단어까지는 달라도 같은 곳으로 본다.
+ */
+function hanjinAddressFits(words: string[], salesAddress: string): boolean {
+  const compared = words.filter((word) => !word.includes("*")).slice(1);
+  if (!compared.length) return true;
+  const compact = salesAddress.replace(/\s+/g, "");
+  const misses = compared.filter((word) => !compact.includes(word)).length;
+  return misses <= (compared.length >= 3 ? 1 : 0);
 }
 
 function dropColumn(table: TableData, name: string): TableData {
@@ -110,6 +139,7 @@ export function salesLedgerTextColumns(headers: string[]): Set<string> {
 export function matchTrackingNumbers(
   shipment: TableData,
   sales: TableData,
+  courier: CourierName = "cj",
 ): TrackingMatchResult {
   const missingShipment = [SHIPMENT_NAME_COLUMN, SHIPMENT_TRACKING_COLUMN].filter(
     (column) => !shipment.headers.includes(column),
@@ -140,15 +170,21 @@ export function matchTrackingNumbers(
   const shipmentAddressIndex = shipment.headers.indexOf(SHIPMENT_ADDRESS_COLUMN);
   const salesAddressIndex = sales.headers.indexOf(SALES_ADDRESS_COLUMN);
   const useAddress = shipmentAddressIndex !== -1 && salesAddressIndex !== -1;
+  const shipmentItemIndex = shipment.headers.indexOf(SHIPMENT_ITEM_COLUMN);
+  const salesItemIndex = sales.headers.indexOf(SALES_ITEM_COLUMN);
+  const useItem =
+    courier === "hanjin" && shipmentItemIndex !== -1 && salesItemIndex !== -1;
 
   const entriesByName = new Map<string, ShipmentEntry[]>();
   shipmentNames.forEach((name, index) => {
     const tracking = shipmentTracking[index];
     if (!name || !tracking) return;
     const entries = entriesByName.get(name) ?? [];
-    if (!entries.some((entry) => entry.tracking === tracking)) {
+    const item = useItem ? asText(shipment.rows[index][shipmentItemIndex]) : "";
+    if (!entries.some((entry) => entry.tracking === tracking && entry.item === item)) {
       entries.push({
         tracking,
+        item,
         addressWords: useAddress
           ? asText(shipment.rows[index][shipmentAddressIndex])
               .split(/\s+/)
@@ -159,12 +195,49 @@ export function matchTrackingNumbers(
     entriesByName.set(name, entries);
   });
 
+  // 한진에서 잘린 이름: 그 앞부분으로 시작하는 매출장부 이름이 딱 하나일 때만 이어 준다.
+  const lookupNames = [...salesNames];
+  if (courier === "hanjin") {
+    const longSalesNames = uniquePreserve(salesNames).filter(
+      (name) => nameBytes(name) > HANJIN_NAME_BYTES && !entriesByName.has(name),
+    );
+    for (const shipmentName of entriesByName.keys()) {
+      if (nameBytes(shipmentName) < HANJIN_NAME_BYTES - 2) continue;
+      const owners = longSalesNames.filter((name) => name.startsWith(shipmentName));
+      if (owners.length !== 1) continue;
+      salesNames.forEach((name, index) => {
+        if (name === owners[0]) lookupNames[index] = shipmentName;
+      });
+    }
+  }
+  const truncatedNames = uniquePreserve(
+    salesNames.filter((name, index) => lookupNames[index] !== name),
+  );
+
+  const trackingsOf = (entries: ShipmentEntry[]) =>
+    uniquePreserve(entries.map((entry) => entry.tracking));
+  const itemMissing = salesNames.map(() => false);
   const candidates = salesNames.map((name, index) => {
-    const entries = entriesByName.get(name) ?? [];
     const salesAddress = useAddress ? asText(sales.rows[index][salesAddressIndex]) : "";
-    return entries
-      .filter((entry) => !useAddress || addressFits(entry.addressWords, salesAddress))
-      .map((entry) => entry.tracking);
+    let entries = entriesByName.get(lookupNames[index]) ?? [];
+    if (courier === "cj") {
+      return trackingsOf(
+        entries.filter(
+          (entry) => !useAddress || cjAddressFits(entry.addressWords, salesAddress),
+        ),
+      );
+    }
+    if (useItem) {
+      const salesItem = asText(sales.rows[index][salesItemIndex]);
+      entries = entries.filter((entry) => entry.item === salesItem);
+      itemMissing[index] = entries.length === 0;
+    }
+    if (trackingsOf(entries).length > 1 && useAddress) {
+      entries = entries.filter((entry) =>
+        hanjinAddressFits(entry.addressWords, salesAddress),
+      );
+    }
+    return trackingsOf(entries);
   });
   const mappedTracking = candidates.map((values) =>
     values.length === 1 ? values[0] : "",
@@ -174,17 +247,20 @@ export function matchTrackingNumbers(
     if (name === "") return "수령자명 없음";
     if (candidates[index].length > 1) return "운송장 충돌";
     if (matchedMask[index]) return "매칭 완료";
-    if (entriesByName.has(name)) return "주소 불일치";
-    return "미매칭";
+    if (!entriesByName.has(lookupNames[index])) return "미매칭";
+    if (itemMissing[index]) return "품목 불일치";
+    return "주소 불일치";
   });
   const namesWithStatus = (value: string) =>
     uniquePreserve(salesNames.filter((_, index) => status[index] === value));
   const conflictNames = namesWithStatus("운송장 충돌");
   const addressMismatchNames = namesWithStatus("주소 불일치");
+  const itemMismatchNames = namesWithStatus("품목 불일치");
   const unmatchedNames = namesWithStatus("미매칭");
   const addressResolvedNames = uniquePreserve(salesNames).filter(
     (name) =>
-      (entriesByName.get(name)?.length ?? 0) > 1 &&
+      trackingsOf(entriesByName.get(lookupNames[salesNames.indexOf(name)]) ?? [])
+        .length > 1 &&
       salesNames.every((other, index) => other !== name || matchedMask[index]),
   );
 
@@ -265,11 +341,13 @@ export function matchTrackingNumbers(
       unmatchedNames,
       conflictNames,
       addressMismatchNames,
+      itemMismatchNames,
       addressResolvedNames,
       emptyShipmentNameCount,
       emptyTrackingCount,
       emptySalesNameCount,
       dotRemovedNames,
+      truncatedNames,
       bundledNames,
       bundledRowCount,
       originalDataOk,
